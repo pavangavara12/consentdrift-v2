@@ -63,9 +63,22 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         // fallback
       }
 
+      const stored = await chrome.storage.local.get(["auth_token"]);
+      if (!stored.auth_token) {
+        chrome.action.setBadgeText({ text: "AUTH" });
+        chrome.action.setBadgeBackgroundColor({ color: "#D97706" });
+        setTimeout(() => {
+          chrome.action.setBadgeText({ text: "" });
+        }, 4000);
+        return;
+      }
+
       const response = await fetch(`${BACKEND_URL}/api/consents`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${stored.auth_token}`
+        },
         body: JSON.stringify({
           organisation: organisation,
           service_name: title.slice(0, 100),
@@ -78,6 +91,23 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
+
+      // Also register website association in Monitored Websites
+      await fetch(`${BACKEND_URL}/api/websites`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${stored.auth_token}`
+        },
+        body: JSON.stringify({
+          website_name: title.slice(0, 100),
+          domain: organisation,
+          discovery_source: "extension",
+          registration_status: "USER_ADDED",
+          privacy_policy_url: url,
+          registration_evidence: `Authorized via Chrome Extension on ${url}`
+        })
+      }).catch(() => {});
 
       chrome.action.setBadgeText({ text: "SAVED" });
       chrome.action.setBadgeBackgroundColor({ color: "#16A34A" });
@@ -92,5 +122,25 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
         chrome.action.setBadgeText({ text: "" });
       }, 3500);
     }
+  }
+});
+
+chrome.runtime.onMessage.addListener((msg) => {
+  if (msg && msg.type === "REGISTRATION_FORM_DETECTED") {
+    chrome.storage.local.get(["registration_detection_enabled"], async (res) => {
+      const enabled = res.registration_detection_enabled !== false;
+      if (!enabled) return;
+
+      await chrome.storage.local.set({
+        pending_registration: {
+          domain: msg.domain,
+          url: msg.url,
+          title: msg.title,
+          timestamp: msg.timestamp
+        }
+      });
+      chrome.action.setBadgeText({ text: "REG" });
+      chrome.action.setBadgeBackgroundColor({ color: "#174D32" });
+    });
   }
 });

@@ -3,7 +3,7 @@ import re
 from typing import Dict, Any, List, Optional, Tuple, Literal
 import httpx
 from pydantic import BaseModel, Field, ValidationError
-from app.config import LLM_BASE_URL, LLM_API_KEY, LLM_MODEL
+from app.config import LLM_BASE_URL, LLM_API_KEY, LLM_MODEL, LLM_PROVIDER
 
 SYSTEM_PROMPT = (
     "You are a privacy-analysis assistant. You compare a user's ORIGINAL consent purpose with "
@@ -37,6 +37,9 @@ class LLMResponseSchema(BaseModel):
     new_purposes: List[str] = Field(default_factory=list)
     data_categories_affected: List[str] = Field(default_factory=list)
     third_party_sharing: Literal["yes", "no", "unclear"] = "unclear"
+    third_party_recipients: List[str] = Field(default_factory=list)
+    retention_statements: List[str] = Field(default_factory=list)
+    consent_changes: List[str] = Field(default_factory=list)
     covered_by_original_purpose: bool = True
     additional_purposes_not_covered: List[str] = Field(default_factory=list)
     evidence_quotes: List[str] = Field(default_factory=list)
@@ -62,8 +65,9 @@ def parse_and_validate(raw_text: str) -> Optional[Dict[str, Any]]:
 
 def call_chat_completions(messages: List[Dict[str, str]]) -> str:
     url = f"{LLM_BASE_URL}/chat/completions"
+    token = LLM_API_KEY or ("ollama" if LLM_PROVIDER == "ollama" else "")
     headers = {
-        "Authorization": f"Bearer {LLM_API_KEY}",
+        "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
     }
     payload = {
@@ -88,7 +92,7 @@ def extract_with_llm(
     Returns:
         (llm_data, warning_if_failed_or_skipped)
     """
-    if not LLM_API_KEY:
+    if not LLM_API_KEY and LLM_PROVIDER != "ollama":
         return None, None
 
     user_prompt = USER_PROMPT_TEMPLATE.format(
@@ -123,5 +127,11 @@ def extract_with_llm(
 
         return None, "LLM returned invalid JSON after retry; fell back to rules-only mode."
 
+    except httpx.TimeoutException:
+        return None, "LLM request timed out; fell back to rules-only mode."
+    except httpx.HTTPStatusError as e:
+        if e.response is not None and e.response.status_code == 429:
+            return None, "LLM rate limit reached (HTTP 429); fell back to rules-only mode."
+        return None, f"LLM HTTP error ({e.response.status_code if e.response else 'unknown'}); fell back to rules-only mode."
     except Exception as e:
         return None, f"LLM call failed ({type(e).__name__}); fell back to rules-only mode."
